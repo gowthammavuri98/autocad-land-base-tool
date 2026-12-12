@@ -1,0 +1,224 @@
+;;; ======================================================================
+;;; LAND BASE TOOL for AutoCAD (AutoLISP) - land base only, no utilities
+;;; ----------------------------------------------------------------------
+;;; Commands (type these in the AutoCAD command line):
+;;;   LBSETUP    - creates the standard land base layers
+;;;   LROAD      - draw a road line (click points, Enter to finish)
+;;;   LPARCEL    - draw a parcel (closed shape) with ID and area label
+;;;   LBUILDING  - draw a building footprint with number label
+;;;   LEASE      - draw an easement (closed shape) with label
+;;;   LWATER     - draw a water body / river / pond outline
+;;;   LBAREA     - report number of parcels and total parcel area
+;;;   LTEXTSIZE  - change label text size (default 2.0)
+;;; ======================================================================
+
+(vl-load-com)
+
+;; ---- Settings you can change -----------------------------------------
+(setq *lb-text* 2.0)      ; label text height
+(setq *lb-parcel-n* 0)    ; parcel counter
+(setq *lb-bldg-n*   0)    ; building counter
+(setq *lb-ease-n*   0)    ; easement counter
+
+;; ---- Helper: create a layer without changing the current layer ------
+(defun lb-make-layer (name color)
+  (if (not (tblsearch "LAYER" name))
+    (entmake
+      (list
+        '(0 . "LAYER")
+        '(100 . "AcDbSymbolTableRecord")
+        '(100 . "AcDbLayerTableRecord")
+        (cons 2 name)
+        '(70 . 0)
+        (cons 62 color)
+        '(6 . "Continuous")
+      )
+    )
+  )
+)
+
+;; ---- Helper: ask the user to click points ----------------------------
+(defun lb-get-points ( / pts pt last-pt)
+  (setq pts nil last-pt nil)
+  (while (setq pt (if last-pt
+                    (getpoint last-pt "\nNext point (Enter to finish): ")
+                    (getpoint "\nStart point: ")))
+    (setq pts (append pts (list (list (car pt) (cadr pt)))))
+    (setq last-pt pt)
+  )
+  pts
+)
+
+;; ---- Helper: create a polyline on a layer ----------------------------
+(defun lb-make-poly (pts layer closed)
+  (entmake
+    (append
+      (list
+        '(0 . "LWPOLYLINE")
+        '(100 . "AcDbEntity")
+        (cons 8 layer)
+        '(100 . "AcDbPolyline")
+        (cons 90 (length pts))
+        (cons 70 (if closed 1 0))
+      )
+      (mapcar '(lambda (p) (cons 10 p)) pts)
+    )
+  )
+)
+
+;; ---- Helper: centre point of a list of points ------------------------
+(defun lb-center (pts / sx sy n)
+  (setq sx 0.0 sy 0.0 n (length pts))
+  (foreach p pts
+    (setq sx (+ sx (car p)) sy (+ sy (cadr p)))
+  )
+  (list (/ sx n) (/ sy n) 0.0)
+)
+
+;; ---- Helper: add a centred text label --------------------------------
+(defun lb-text (pt str)
+  (entmake
+    (list
+      '(0 . "TEXT")
+      (cons 8 "LB-TEXT")
+      (cons 10 pt)
+      (cons 11 pt)
+      (cons 40 *lb-text*)
+      (cons 1 str)
+      '(72 . 1)
+      '(73 . 2)
+    )
+  )
+)
+
+;; ---- Helper: draw a closed shape and label it ------------------------
+;; Returns the area of the shape.
+(defun lb-closed-shape (layer label / pts area)
+  (setq pts (lb-get-points))
+  (if (> (length pts) 2)
+    (progn
+      (lb-make-poly pts layer T)
+      (setq area (vlax-curve-getArea (entlast)))
+      (lb-text (lb-center pts) (strcat label "\\P" (rtos area 2 2) " sq.m"))
+      area
+    )
+    (progn (princ "\nNeed at least 3 points.") nil)
+  )
+)
+
+;; ---- LBSETUP: create standard land base layers -----------------------
+(defun c:LBSETUP ( / )
+  (lb-make-layer "LB-BOUNDARY" 1)
+  (lb-make-layer "LB-ROAD"     8)
+  (lb-make-layer "LB-PARCEL"   2)
+  (lb-make-layer "LB-BUILDING" 30)
+  (lb-make-layer "LB-EASEMENT" 6)
+  (lb-make-layer "LB-WATER"    5)
+  (lb-make-layer "LB-TEXT"     7)
+  (princ "\nLand base layers created.")
+  (princ)
+)
+
+;; ---- LTEXTSIZE: change label height ----------------------------------
+(defun c:LTEXTSIZE ( / n)
+  (setq n (getreal (strcat "\nEnter text size <" (rtos *lb-text*) ">: ")))
+  (if n (setq *lb-text* n))
+  (princ)
+)
+
+;; ---- LROAD: draw a road line with optional name ----------------------
+(defun c:LROAD ( / pts name mid)
+  (c:LBSETUP)
+  (setq pts (lb-get-points))
+  (if (> (length pts) 1)
+    (progn
+      (lb-make-poly pts "LB-ROAD" nil)
+      (setq name (getstring T "\nRoad name (Enter to skip): "))
+      (if (/= name "")
+        (progn
+          (setq mid (list (/ (+ (car (nth 0 pts)) (car (nth 1 pts))) 2.0)
+                          (/ (+ (cadr (nth 0 pts)) (cadr (nth 1 pts))) 2.0)
+                          0.0))
+          (lb-text mid name)
+        )
+      )
+    )
+    (princ "\nNeed at least 2 points.")
+  )
+  (princ)
+)
+
+;; ---- LPARCEL: draw a parcel with ID and area -------------------------
+(defun c:LPARCEL ( / id)
+  (c:LBSETUP)
+  (setq *lb-parcel-n* (1+ *lb-parcel-n*))
+  (setq id (getstring T (strcat "\nParcel ID <PARCEL-" (itoa *lb-parcel-n*) ">: ")))
+  (if (= id "") (setq id (strcat "PARCEL-" (itoa *lb-parcel-n*))))
+  (princ "\nClick the corners of the parcel.")
+  (if (lb-closed-shape "LB-PARCEL" id)
+    (princ (strcat "\nParcel " id " created."))
+    (setq *lb-parcel-n* (1- *lb-parcel-n*))
+  )
+  (princ)
+)
+
+;; ---- LBUILDING: draw a building footprint ----------------------------
+(defun c:LBUILDING ( / )
+  (c:LBSETUP)
+  (setq *lb-bldg-n* (1+ *lb-bldg-n*))
+  (princ "\nClick the corners of the building.")
+  (if (lb-closed-shape "LB-BUILDING" (strcat "B-" (itoa *lb-bldg-n*)))
+    (princ (strcat "\nBuilding B-" (itoa *lb-bldg-n*) " created."))
+    (setq *lb-bldg-n* (1- *lb-bldg-n*))
+  )
+  (princ)
+)
+
+;; ---- LEASE: draw an easement -----------------------------------------
+(defun c:LEASE ( / )
+  (c:LBSETUP)
+  (setq *lb-ease-n* (1+ *lb-ease-n*))
+  (princ "\nClick the corners of the easement.")
+  (if (lb-closed-shape "LB-EASEMENT" (strcat "EASEMENT-" (itoa *lb-ease-n*)))
+    (princ (strcat "\nEasement " (itoa *lb-ease-n*) " created."))
+    (setq *lb-ease-n* (1- *lb-ease-n*))
+  )
+  (princ)
+)
+
+;; ---- LWATER: draw a water body ---------------------------------------
+(defun c:LWATER ( / pts)
+  (c:LBSETUP)
+  (princ "\nClick points along the water body outline.")
+  (setq pts (lb-get-points))
+  (if (> (length pts) 2)
+    (progn
+      (lb-make-poly pts "LB-WATER" T)
+      (lb-text (lb-center pts) "WATER")
+    )
+    (princ "\nNeed at least 3 points.")
+  )
+  (princ)
+)
+
+;; ---- LBAREA: report parcel count and total area ----------------------
+(defun c:LBAREA ( / ss i n total en)
+  (setq ss (ssget "X" '((0 . "LWPOLYLINE") (8 . "LB-PARCEL"))))
+  (if ss
+    (progn
+      (setq total 0.0 i 0 n (sslength ss))
+      (while (< i n)
+        (setq en (ssname ss i))
+        (setq total (+ total (vlax-curve-getArea en)))
+        (setq i (1+ i))
+      )
+      (princ (strcat "\nParcels: " (itoa n)
+                     "   Total area: " (rtos total 2 2) " sq. units"))
+    )
+    (princ "\nNo parcels found on layer LB-PARCEL.")
+  )
+  (princ)
+)
+
+(princ "\nLand Base Tool loaded. Commands: LBSETUP LROAD LPARCEL LBUILDING LEASE LWATER LBAREA LTEXTSIZE")
+(princ)
